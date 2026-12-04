@@ -1,0 +1,4 @@
+target/
+etc/camsnap.conf
+*.conf
+!*.conf.example

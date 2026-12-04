@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Camera</title>
+<style>
+  body{margin:0;background:#111;color:#ddd;font:14px sans-serif}
+  #grid{display:grid;gap:4px;padding:4px}
+  .cam{position:relative;background:#000;aspect-ratio:16/9}
+  .cam img{width:100%;height:100%;object-fit:contain;display:block}
+  .cam span{position:absolute;left:6px;top:4px;background:#0008;padding:1px 6px;border-radius:3px}
+  .cam.big{position:fixed;inset:0;z-index:9;aspect-ratio:auto}
+</style>
+</head>
+<body>
+<div id="grid"></div>
+<script>
+const grid = document.getElementById('grid');
+
+function startCam(ch) {
+  const box = document.createElement('div');
+  box.className = 'cam';
+  box.innerHTML = '<img alt=""><span>CH' + ch + '</span>';
+  box.onclick = () => box.classList.toggle('big');
+  grid.appendChild(box);
+  const img = box.querySelector('img');
+
+  // Anh sau tai xong moi tai anh ke tiep (>=1s/lan). Moi request cung la tin hieu "dang xem".
+  function next() {
+    if (document.hidden) return setTimeout(next, 1000);
+    const t0 = Date.now();
+    const done = () => setTimeout(next, Math.max(300, 1000 - (Date.now() - t0)));
+    const tmp = new Image();
+    tmp.onload = () => { img.src = tmp.src; done(); };
+    tmp.onerror = done;
+    tmp.src = 'snap/ch' + ch + '.jpg?t=' + t0;
+  }
+  next();
+}
+
+fetch('api/channels')
+  .then(r => r.text())
+  .then(t => {
+    const chs = t.split('\n').map(s => s.trim()).filter(Boolean);
+    // Chia thanh 2 hang: so cot = ceil(n/2)
+    grid.style.gridTemplateColumns = 'repeat(' + Math.max(1, Math.ceil(chs.length / 2)) + ', 1fr)';
+    chs.forEach(startCam);
+  });
+</script>
+</body>
+</html>

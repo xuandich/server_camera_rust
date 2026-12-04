@@ -1,0 +1,7 @@
+[build]
+# Router WRT1200AC (OpenWrt mvebu/cortexa9, musl, hard-float)
+target = "armv7-unknown-linux-musleabihf"
+
+[target.armv7-unknown-linux-musleabihf]
+linker = "rust-lld"
+rustflags = ["-C", "target-cpu=cortex-a9", "-C", "linker-flavor=ld.lld"]
