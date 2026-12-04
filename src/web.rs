@@ -1,10 +1,10 @@
 //! Web server toi thieu tren std: trang chu, danh sach kenh, anh JPEG tu RAM.
 
-use crate::{now_ms, State};
+use crate::{State, now_ms};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 const INDEX: &str = include_str!("../web/index.html");
@@ -15,7 +15,9 @@ fn b64(input: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut o = String::new();
     for c in input.chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        let n = (c[0] as u32) << 16
+            | (*c.get(1).unwrap_or(&0) as u32) << 8
+            | *c.get(2).unwrap_or(&0) as u32;
         for i in 0..4 {
             if i <= c.len() {
                 o.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
@@ -75,10 +77,22 @@ fn handle(mut s: TcpStream, st: Arc<State>, expect_auth: Option<String>) {
     }
     let path = target.split('?').next().unwrap_or("");
     match path {
-        "/" | "/index.html" => respond(&mut s, "200 OK", "text/html; charset=utf-8", "", INDEX.as_bytes()),
+        "/" | "/index.html" => respond(
+            &mut s,
+            "200 OK",
+            "text/html; charset=utf-8",
+            "",
+            INDEX.as_bytes(),
+        ),
         "/api/channels" => {
             let list: Vec<String> = st.cfg.channels.iter().map(|c| c.to_string()).collect();
-            respond(&mut s, "200 OK", "text/plain", "", list.join("\n").as_bytes())
+            respond(
+                &mut s,
+                "200 OK",
+                "text/plain",
+                "",
+                list.join("\n").as_bytes(),
+            )
         }
         p if p.starts_with("/snap/ch") && p.ends_with(".jpg") => {
             // Moi request anh = "dang co nguoi xem" -> worker se lay anh tu DVR
@@ -89,7 +103,13 @@ fn handle(mut s: TcpStream, st: Arc<State>, expect_auth: Option<String>) {
                 Some(f) if now_ms().saturating_sub(f.at) <= MAX_AGE_MS => {
                     respond(&mut s, "200 OK", "image/jpeg", "", &f.jpeg)
                 }
-                _ => respond(&mut s, "503 Service Unavailable", "text/plain", "Retry-After: 1\r\n", b"waiting"),
+                _ => respond(
+                    &mut s,
+                    "503 Service Unavailable",
+                    "text/plain",
+                    "Retry-After: 1\r\n",
+                    b"waiting",
+                ),
             }
         }
         _ => respond(&mut s, "404 Not Found", "text/plain", "", b"404"),
@@ -106,7 +126,7 @@ pub fn serve(st: Arc<State>) {
     let addrs: Vec<String> = st
         .cfg
         .listen
-        .split(|c: char| c == ' ' || c == ',')
+        .split([' ', ','])
         .filter(|a| !a.is_empty())
         .map(String::from)
         .collect();
@@ -139,10 +159,12 @@ fn listen(addr: String, st: Arc<State>, auth: Option<String>) {
         }
         st.conns.fetch_add(1, Ordering::Relaxed);
         let (st2, a) = (st.clone(), auth.clone());
-        let r = std::thread::Builder::new().stack_size(128 * 1024).spawn(move || {
-            handle(conn, st2.clone(), a);
-            st2.conns.fetch_sub(1, Ordering::Relaxed);
-        });
+        let r = std::thread::Builder::new()
+            .stack_size(128 * 1024)
+            .spawn(move || {
+                handle(conn, st2.clone(), a);
+                st2.conns.fetch_sub(1, Ordering::Relaxed);
+            });
         if r.is_err() {
             st.conns.fetch_sub(1, Ordering::Relaxed);
         }

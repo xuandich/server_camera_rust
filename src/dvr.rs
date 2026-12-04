@@ -1,7 +1,7 @@
 //! Client HTTP toi thieu lay snapshot tu DVR (Dahua/KBVision) + worker moi kenh.
 
 use crate::digest::{self, Challenge};
-use crate::{now_ms, Frame, State};
+use crate::{Frame, State, now_ms};
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
@@ -28,7 +28,11 @@ fn dechunk(mut b: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     loop {
         let e = find(b, b"\r\n")?;
-        let size = usize::from_str_radix(std::str::from_utf8(&b[..e]).ok()?.split(';').next()?.trim(), 16).ok()?;
+        let size = usize::from_str_radix(
+            std::str::from_utf8(&b[..e]).ok()?.split(';').next()?.trim(),
+            16,
+        )
+        .ok()?;
         b = &b[e + 2..];
         if size == 0 {
             return Some(out);
@@ -39,7 +43,11 @@ fn dechunk(mut b: &[u8]) -> Option<Vec<u8>> {
 }
 
 fn get(host: &str, uri: &str, auth: Option<&str>) -> std::io::Result<Resp> {
-    let addr_str = if host.contains(':') { host.to_string() } else { format!("{host}:80") };
+    let addr_str = if host.contains(':') {
+        host.to_string()
+    } else {
+        format!("{host}:80")
+    };
     let addr = addr_str
         .to_socket_addrs()?
         .next()
@@ -47,7 +55,9 @@ fn get(host: &str, uri: &str, auth: Option<&str>) -> std::io::Result<Resp> {
     let mut s = TcpStream::connect_timeout(&addr, TIMEOUT)?;
     s.set_read_timeout(Some(TIMEOUT))?;
     s.set_write_timeout(Some(TIMEOUT))?;
-    let mut req = format!("GET {uri} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nAccept: image/jpeg\r\n");
+    let mut req = format!(
+        "GET {uri} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nAccept: image/jpeg\r\n"
+    );
     if let Some(a) = auth {
         req += &format!("Authorization: {a}\r\n");
     }
@@ -68,7 +78,8 @@ fn get(host: &str, uri: &str, auth: Option<&str>) -> std::io::Result<Resp> {
             return Err(std::io::Error::other("phan hoi qua lon"));
         }
     }
-    let he = find(&raw, b"\r\n\r\n").ok_or_else(|| std::io::Error::other(format!("phan hoi sai ({} bytes)", raw.len())))?;
+    let he = find(&raw, b"\r\n\r\n")
+        .ok_or_else(|| std::io::Error::other(format!("phan hoi sai ({} bytes)", raw.len())))?;
     let head = String::from_utf8_lossy(&raw[..he]).to_string();
     let mut lines = head.lines();
     let status = lines
@@ -94,7 +105,11 @@ fn get(host: &str, uri: &str, auth: Option<&str>) -> std::io::Result<Resp> {
     } else {
         body.to_vec()
     };
-    Ok(Resp { status, www_auth, body })
+    Ok(Resp {
+        status,
+        www_auth,
+        body,
+    })
 }
 
 /// Lay 1 anh. Dung lai nonce digest da luu, neu bi 401 thi xin nonce moi va thu lai.
@@ -115,7 +130,8 @@ fn snapshot(st: &State, ch: u32) -> Result<Vec<u8>, String> {
                 Some(new) => {
                     let mut g = CHAL.lock().unwrap_or_else(|e| e.into_inner());
                     // Chi coi la sai mat khau khi vua gui nonce moi nhat ma van bi tu choi
-                    let fresh = auth.is_some() && g.as_ref().map(|o| o.nonce == new.nonce).unwrap_or(false);
+                    let fresh =
+                        auth.is_some() && g.as_ref().map(|o| o.nonce == new.nonce).unwrap_or(false);
                     if fresh {
                         return Err("sai user/mat khau DVR (401)".into());
                     }
@@ -140,7 +156,10 @@ pub fn worker(st: Arc<State>, ch: u32) {
             match snapshot(&st, ch) {
                 Ok(jpeg) => {
                     last_err.clear();
-                    st.frames.write().unwrap().insert(ch, Arc::new(Frame { jpeg, at: now_ms() }));
+                    st.frames
+                        .write()
+                        .unwrap()
+                        .insert(ch, Arc::new(Frame { jpeg, at: now_ms() }));
                 }
                 Err(e) => {
                     *CHAL.lock().unwrap_or_else(|x| x.into_inner()) = None; // lan sau xin nonce moi

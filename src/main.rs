@@ -35,7 +35,10 @@ pub struct State {
 }
 
 pub fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
 }
 
 fn load_config(path: &str) -> Config {
@@ -66,7 +69,7 @@ fn load_config(path: &str) -> Config {
         dvr_user: need("DVR_USER"),
         dvr_pass: need("DVR_PASS"),
         channels: need("CHANNELS")
-            .split(|c: char| c == ' ' || c == ',')
+            .split([' ', ','])
             .filter_map(|s| s.parse().ok())
             .collect(),
         idle_secs: get("IDLE").and_then(|v| v.parse().ok()).unwrap_or(10),
@@ -77,7 +80,9 @@ fn load_config(path: &str) -> Config {
 }
 
 fn main() {
-    let path = std::env::args().nth(1).unwrap_or_else(|| "/etc/camsnap.conf".into());
+    let path = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "/etc/camsnap.conf".into());
     let cfg = load_config(&path);
     let state = Arc::new(State {
         cfg,
