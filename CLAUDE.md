@@ -27,6 +27,7 @@ Kiem tra qua SSH: `ssh root@192.168.191.2 'logread -e camsnap | tail; netstat -l
 ## Cau hinh
 
 - `etc/camsnap.conf`: ban that (co mat khau DVR), nam trong `.gitignore`, **khong commit**. `etc/camsnap.conf.example` la file mau.
+- Trang quan ly `/admin` (sua conf, luu, backup, restart) can `ADMIN_USER`/`ADMIN_PASS` trong conf; khong dat thi bi tat (403). Backup luu o `/etc/camsnap.conf.bak/` (giu 20 ban). Restart = `setsid sh -c 'sleep 1; /etc/init.d/camsnap restart'`. POST can header `X-Camsnap: 1` (chong CSRF). Cau hinh sai bi tu choi truoc khi ghi (`parse_config`).
 - `CHANNELS="1 2 3 5"`, `LISTEN="127.0.0.1:8081 192.168.2.1:8081 192.168.191.2:8081"` (chi nghe tren 3 IP nay, khong dung `0.0.0.0`).
 
 ## Luu y ve DVR

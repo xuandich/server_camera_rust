@@ -1,13 +1,15 @@
 //! camsnap: lay snapshot 1s/lan tu DVR KBVision/Dahua, giu trong RAM, phuc vu qua HTTP.
 //! Chi dung std + md5 de binary nho (router chi con ~9MB flash).
 
+mod admin;
 mod digest;
 mod dvr;
 mod web;
 
 use std::collections::HashMap;
 use std::fs;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -25,10 +27,13 @@ pub struct Config {
     pub listen: String,
     pub web_user: Option<String>,
     pub web_pass: Option<String>,
+    pub admin_user: Option<String>,
+    pub admin_pass: Option<String>,
 }
 
 pub struct State {
     pub cfg: Config,
+    pub cfg_path: String,
     pub frames: RwLock<HashMap<u32, Arc<Frame>>>,
     pub last_watch: AtomicU64, // unix ms cua request anh gan nhat
     pub conns: AtomicUsize,
@@ -41,11 +46,9 @@ pub fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-fn load_config(path: &str) -> Config {
-    let text = fs::read_to_string(path).unwrap_or_else(|e| {
-        eprintln!("khong doc duoc {path}: {e}");
-        std::process::exit(1)
-    });
+/// Phan tich + kiem tra noi dung file cau hinh. Dung chung cho luc khoi dong va luc luu tu trang admin,
+/// de file sai khong bao gio duoc ghi xuong (tranh service khong len lai duoc sau restart).
+pub fn parse_config(text: &str) -> Result<Config, String> {
     let mut m = HashMap::new();
     for line in text.lines() {
         let line = line.trim();
@@ -58,25 +61,63 @@ fn load_config(path: &str) -> Config {
         }
     }
     let get = |k: &str| m.get(k).filter(|v| !v.is_empty()).cloned();
-    let need = |k: &str| {
-        get(k).unwrap_or_else(|| {
-            eprintln!("thieu {k} trong {path}");
-            std::process::exit(1)
+    let need = |k: &str| get(k).ok_or(format!("thieu {k}"));
+
+    let channels: Vec<u32> = need("CHANNELS")?
+        .split([' ', ','])
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            s.parse()
+                .map_err(|_| format!("CHANNELS: '{s}' khong phai so kenh"))
         })
-    };
-    Config {
-        dvr_host: need("DVR_HOST"),
-        dvr_user: need("DVR_USER"),
-        dvr_pass: need("DVR_PASS"),
-        channels: need("CHANNELS")
-            .split([' ', ','])
-            .filter_map(|s| s.parse().ok())
-            .collect(),
-        idle_secs: get("IDLE").and_then(|v| v.parse().ok()).unwrap_or(10),
-        listen: get("LISTEN").unwrap_or_else(|| "0.0.0.0:8081".into()),
-        web_user: get("WEB_USER"),
-        web_pass: get("WEB_PASS"),
+        .collect::<Result<_, _>>()?;
+    if channels.is_empty() {
+        return Err("CHANNELS khong duoc rong".into());
     }
+    let idle_secs = match get("IDLE") {
+        Some(v) => v
+            .parse()
+            .map_err(|_| format!("IDLE: '{v}' khong phai so giay"))?,
+        None => 10,
+    };
+    let listen = get("LISTEN").unwrap_or_else(|| "0.0.0.0:8081".into());
+    for a in listen.split([' ', ',']).filter(|a| !a.is_empty()) {
+        a.parse::<SocketAddr>()
+            .map_err(|_| format!("LISTEN: '{a}' khong phai dia chi ip:cong hop le"))?;
+    }
+    let pair = |u: &str, p: &str| -> Result<(Option<String>, Option<String>), String> {
+        match (get(u), get(p)) {
+            (Some(a), Some(b)) => Ok((Some(a), Some(b))),
+            (None, None) => Ok((None, None)),
+            _ => Err(format!("{u} va {p} phai di cung nhau")),
+        }
+    };
+    let (web_user, web_pass) = pair("WEB_USER", "WEB_PASS")?;
+    let (admin_user, admin_pass) = pair("ADMIN_USER", "ADMIN_PASS")?;
+
+    Ok(Config {
+        dvr_host: need("DVR_HOST")?,
+        dvr_user: need("DVR_USER")?,
+        dvr_pass: need("DVR_PASS")?,
+        channels,
+        idle_secs,
+        listen,
+        web_user,
+        web_pass,
+        admin_user,
+        admin_pass,
+    })
+}
+
+fn load_config(path: &str) -> Config {
+    let text = fs::read_to_string(path).unwrap_or_else(|e| {
+        eprintln!("khong doc duoc {path}: {e}");
+        std::process::exit(1)
+    });
+    parse_config(&text).unwrap_or_else(|e| {
+        eprintln!("cau hinh {path} sai: {e}");
+        std::process::exit(1)
+    })
 }
 
 fn main() {
@@ -86,6 +127,7 @@ fn main() {
     let cfg = load_config(&path);
     let state = Arc::new(State {
         cfg,
+        cfg_path: path,
         frames: RwLock::new(HashMap::new()),
         last_watch: AtomicU64::new(0),
         conns: AtomicUsize::new(0),
@@ -99,5 +141,26 @@ fn main() {
             .unwrap();
     }
     web::serve(state);
-    let _ = Ordering::Relaxed; // keep import used on all cfgs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OK: &str = "DVR_HOST=\"1.2.3.4\"\nDVR_USER=a\nDVR_PASS=b\nCHANNELS=\"1 2 3\"\nLISTEN=\"127.0.0.1:8081 10.0.0.1:8081\"\n";
+
+    #[test]
+    fn config_ok() {
+        let c = parse_config(OK).unwrap();
+        assert_eq!(c.channels, vec![1, 2, 3]);
+        assert_eq!(c.idle_secs, 10);
+    }
+
+    #[test]
+    fn config_errors() {
+        assert!(parse_config(&OK.replace("CHANNELS=\"1 2 3\"", "CHANNELS=\"1 x\"")).is_err());
+        assert!(parse_config(&OK.replace("DVR_PASS=b\n", "")).is_err());
+        assert!(parse_config(&OK.replace("127.0.0.1:8081", "127.0.0.1")).is_err());
+        assert!(parse_config(&format!("{OK}ADMIN_USER=x\n")).is_err());
+    }
 }

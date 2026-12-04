@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Camsnap - Quản lý</title>
+<style>
+  body{margin:0;background:#111;color:#ddd;font:14px sans-serif}
+  main{max-width:900px;margin:0 auto;padding:12px}
+  h1{font-size:18px;margin:4px 0 12px}
+  textarea{width:100%;box-sizing:border-box;height:340px;background:#000;color:#cfc;border:1px solid #444;
+    font:13px/1.4 monospace;padding:8px;border-radius:4px;white-space:pre;tab-size:4}
+  .bar{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+  button{background:#2a5db0;color:#fff;border:0;padding:8px 14px;border-radius:4px;font-size:14px;cursor:pointer}
+  button.sec{background:#444}
+  button.warn{background:#b04a2a}
+  button:disabled{opacity:.5;cursor:default}
+  #msg{min-height:20px;padding:6px 8px;border-radius:4px;margin:8px 0;white-space:pre-wrap}
+  .ok{background:#143d1c}.err{background:#4a1a1a}.info{background:#222}
+  ul{list-style:none;padding:0;margin:6px 0}
+  li{display:flex;gap:8px;align-items:center;padding:4px 0;border-bottom:1px solid #222}
+  li span{flex:1}
+  small{color:#999}
+  fieldset{border:1px solid #444;border-radius:4px;margin:10px 0;padding:8px 12px}
+  legend{padding:0 6px;color:#aaa}
+  label{display:block;margin:6px 0}
+  label span{display:inline-block;width:170px}
+  input[type=password]{background:#000;color:#cfc;border:1px solid #444;padding:6px;border-radius:4px;width:240px}
+  a{color:#7ab}
+</style>
+</head>
+<body>
+<main>
+  <h1>Camsnap - Quản lý cấu hình <small>(<a href="/">xem camera</a>)</small></h1>
+  <textarea id="conf" spellcheck="false" autocomplete="off"></textarea>
+  <fieldset>
+    <legend>Đổi mật khẩu (để trống = giữ nguyên)</legend>
+    <label><span>Mật khẩu DVR</span><input type="password" id="p_DVR_PASS" autocomplete="new-password"></label>
+    <label><span>Mật khẩu xem camera</span><input type="password" id="p_WEB_PASS" autocomplete="new-password"></label>
+    <label><span>Mật khẩu trang quản lý</span><input type="password" id="p_ADMIN_PASS" autocomplete="new-password"></label>
+    <small>Mật khẩu hiện tại luôn hiển thị là <code>********</code>, không bao giờ gửi về trình duyệt. Không dùng ký tự <code>"</code> và <code>#</code>.</small>
+  </fieldset>
+  <div class="bar">
+    <button id="save">Lưu</button>
+    <button id="saverestart" class="warn">Lưu &amp; restart</button>
+    <button id="backup" class="sec">Backup ngay</button>
+    <button id="restart" class="sec">Restart service</button>
+    <button id="reload" class="sec">Tải lại từ router</button>
+  </div>
+  <div id="msg" class="info"></div>
+  <small>Lưu sẽ tự backup bản cũ (giữ 20 bản mới nhất) và chỉ ghi khi cấu hình hợp lệ. Cần restart để áp dụng.
+  Cẩn thận khi sửa <code>LISTEN</code>: bỏ mất địa chỉ đang dùng sẽ không vào được web nữa.</small>
+  <h1 style="margin-top:18px">Bản backup</h1>
+  <ul id="backups"></ul>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const conf = $('conf'), msg = $('msg');
+
+function say(text, cls) { msg.textContent = text; msg.className = cls || 'info'; }
+
+async function api(path, opt = {}) {
+  const r = await fetch(path, { cache: 'no-store', ...opt, headers: { 'X-Camsnap': '1', ...(opt.headers || {}) } });
+  return { ok: r.ok, text: await r.text() };
+}
+
+async function loadConf() {
+  const r = await api('api/admin/config');
+  if (r.ok) conf.value = r.text; else say('Không đọc được cấu hình: ' + r.text, 'err');
+}
+
+async function loadBackups() {
+  const r = await api('api/admin/backups');
+  const ul = $('backups');
+  ul.innerHTML = '';
+  const names = r.ok ? r.text.split('\n').filter(Boolean) : [];
+  if (!names.length) { ul.innerHTML = '<li><small>Chưa có backup nào</small></li>'; return; }
+  for (const n of names) {
+    const ms = parseInt(n);
+    const li = document.createElement('li');
+    const sp = document.createElement('span');
+    sp.textContent = new Date(ms).toLocaleString('vi-VN');
+    const b = document.createElement('button');
+    b.className = 'sec'; b.textContent = 'Tải vào form';
+    b.onclick = async () => {
+      const x = await api('api/admin/backup?name=' + encodeURIComponent(n));
+      if (x.ok) { conf.value = x.text; say('Đã tải backup ' + sp.textContent + ' vào form. Bấm "Lưu" để áp dụng.', 'info'); }
+      else say(x.text, 'err');
+    };
+    const r2 = document.createElement('button');
+    r2.className = 'warn'; r2.textContent = 'Khôi phục';
+    r2.onclick = async () => {
+      if (!confirm('Khôi phục nguyên bản backup này (kể cả mật khẩu cũ)? Cấu hình hiện tại sẽ được backup trước.')) return;
+      const x = await api('api/admin/restore?name=' + encodeURIComponent(n), { method: 'POST' });
+      say(x.ok ? x.text : 'Không khôi phục: ' + x.text, x.ok ? 'ok' : 'err');
+      loadConf(); loadBackups();
+    };
+    li.append(sp, b, r2);
+    ul.appendChild(li);
+  }
+}
+
+const PASS_KEYS = ['DVR_PASS', 'WEB_PASS', 'ADMIN_PASS'];
+
+// Ghep mat khau moi (neu co) vao noi dung; tra ve null neu mat khau khong hop le.
+function withPasswords(text) {
+  for (const k of PASS_KEYS) {
+    const v = $('p_' + k).value;
+    if (!v) continue;
+    if (/["#\r\n]/.test(v) || v !== v.trim()) { say('Mật khẩu không được chứa " hoặc # và không có khoảng trắng đầu/cuối.', 'err'); return null; }
+    const line = k + '="' + v + '"';
+    const re = new RegExp('^\\s*' + k + '\\s*=.*$', 'm');
+    text = re.test(text) ? text.replace(re, () => line) : text.replace(/\n*$/, '\n') + line + '\n';
+  }
+  return text;
+}
+
+async function save() {
+  const body = withPasswords(conf.value);
+  if (body === null) return false;
+  const r = await api('api/admin/config', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body });
+  if (r.ok) { for (const k of PASS_KEYS) $('p_' + k).value = ''; loadConf(); }
+  say(r.ok ? r.text : 'Không lưu: ' + r.text, r.ok ? 'ok' : 'err');
+  loadBackups();
+  return r.ok;
+}
+
+async function restart() {
+  const r = await api('api/admin/restart', { method: 'POST' });
+  if (!r.ok) return say('Không restart được: ' + r.text, 'err');
+  say('Đang restart service...', 'info');
+  await new Promise(res => setTimeout(res, 2500));
+  for (let i = 0; i < 30; i++) {
+    try {
+      const p = await fetch('api/channels', { cache: 'no-store' });
+      if (p.ok) { say('Service đã chạy lại.', 'ok'); loadConf(); return; }
+    } catch (e) {}
+    await new Promise(res => setTimeout(res, 1000));
+  }
+  say('Service chưa lên lại sau 30 giây. Kiểm tra bằng SSH: logread -e camsnap', 'err');
+}
+
+$('save').onclick = save;
+$('saverestart').onclick = async () => { if (await save()) restart(); };
+$('restart').onclick = () => { if (confirm('Restart service camsnap?')) restart(); };
+$('reload').onclick = () => { loadConf(); say('Đã tải lại cấu hình từ router.', 'info'); };
+$('backup').onclick = async () => {
+  const r = await api('api/admin/backup', { method: 'POST' });
+  say(r.text, r.ok ? 'ok' : 'err');
+  loadBackups();
+};
+
+loadConf();
+loadBackups();
+</script>
+</body>
+</html>

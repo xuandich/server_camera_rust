@@ -1,6 +1,6 @@
 //! Web server toi thieu tren std: trang chu, danh sach kenh, anh JPEG tu RAM.
 
-use crate::{State, now_ms};
+use crate::{State, admin, now_ms};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
@@ -9,9 +9,11 @@ use std::time::Duration;
 
 const INDEX: &str = include_str!("../web/index.html");
 const MAX_CONNS: usize = 32;
+const MAX_HEAD: usize = 16 * 1024;
+const MAX_BODY: usize = 64 * 1024;
 const MAX_AGE_MS: u64 = 5000; // anh cu hon nay coi nhu chua co
 
-fn b64(input: &[u8]) -> String {
+pub fn b64(input: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut o = String::new();
     for c in input.chunks(3) {
@@ -29,7 +31,7 @@ fn b64(input: &[u8]) -> String {
     o
 }
 
-fn respond(s: &mut TcpStream, status: &str, ctype: &str, extra: &str, body: &[u8]) {
+pub fn respond(s: &mut TcpStream, status: &str, ctype: &str, extra: &str, body: &[u8]) {
     let head = format!(
         "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n{extra}\r\n",
         body.len()
@@ -38,44 +40,98 @@ fn respond(s: &mut TcpStream, status: &str, ctype: &str, extra: &str, body: &[u8
     let _ = s.write_all(body);
 }
 
+pub struct Req {
+    pub method: String,
+    pub path: String,
+    pub query: String,
+    headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Req {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// Doc 1 request HTTP (dong dau, header, body theo Content-Length). None neu loi/qua lon.
+fn read_req(s: &mut TcpStream) -> Option<Req> {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut tmp = [0u8; 4096];
+    let head_end = loop {
+        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break i;
+        }
+        if buf.len() > MAX_HEAD {
+            return None;
+        }
+        match s.read(&mut tmp) {
+            Ok(0) | Err(_) => return None,
+            Ok(n) => buf.extend_from_slice(&tmp[..n]),
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+    let mut lines = head.lines();
+    let mut parts = lines.next()?.split_whitespace();
+    let (method, target) = (parts.next()?.to_string(), parts.next()?.to_string());
+    let (path, query) = target.split_once('?').unwrap_or((&target, ""));
+    let headers: Vec<(String, String)> = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+        .collect();
+    let mut req = Req {
+        method,
+        path: path.to_string(),
+        query: query.to_string(),
+        headers,
+        body: Vec::new(),
+    };
+    let len: usize = req
+        .header("content-length")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    if len > MAX_BODY {
+        return None;
+    }
+    let mut body = buf[head_end + 4..].to_vec();
+    while body.len() < len {
+        match s.read(&mut tmp) {
+            Ok(0) | Err(_) => return None,
+            Ok(n) => body.extend_from_slice(&tmp[..n]),
+        }
+    }
+    body.truncate(len);
+    req.body = body;
+    Some(req)
+}
+
 fn handle(mut s: TcpStream, st: Arc<State>, expect_auth: Option<String>) {
     let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = s.set_write_timeout(Some(Duration::from_secs(10)));
-    let mut buf = vec![0u8; 8192];
-    let mut len = 0;
-    while len < buf.len() {
-        match s.read(&mut buf[len..]) {
-            Ok(0) | Err(_) => return,
-            Ok(n) => len += n,
-        }
-        if buf[..len].windows(4).any(|w| w == b"\r\n\r\n") {
-            break;
-        }
+    let Some(req) = read_req(&mut s) else {
+        return;
+    };
+    if req.path == "/admin" || req.path.starts_with("/api/admin/") {
+        return admin::handle(&mut s, &st, &req);
     }
-    let req = String::from_utf8_lossy(&buf[..len]).to_string();
-    let mut lines = req.lines();
-    let mut parts = lines.next().unwrap_or("").split_whitespace();
-    let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-    if method != "GET" {
+    if req.method != "GET" {
         return respond(&mut s, "405 Method Not Allowed", "text/plain", "", b"405");
     }
-    if let Some(want) = expect_auth {
-        let ok = lines.any(|l| {
-            l.split_once(':')
-                .map(|(k, v)| k.eq_ignore_ascii_case("authorization") && v.trim() == want)
-                .unwrap_or(false)
-        });
-        if !ok {
-            return respond(
-                &mut s,
-                "401 Unauthorized",
-                "text/plain",
-                "WWW-Authenticate: Basic realm=\"camera\"\r\n",
-                b"401",
-            );
-        }
+    if let Some(want) = expect_auth
+        && req.header("authorization") != Some(want.as_str())
+    {
+        return respond(
+            &mut s,
+            "401 Unauthorized",
+            "text/plain",
+            "WWW-Authenticate: Basic realm=\"camera\"\r\n",
+            b"401",
+        );
     }
-    let path = target.split('?').next().unwrap_or("");
+    let path = req.path.as_str();
     match path {
         "/" | "/index.html" => respond(
             &mut s,

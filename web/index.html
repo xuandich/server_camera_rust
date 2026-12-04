@@ -10,11 +10,14 @@
   .cam{position:relative;background:#000;aspect-ratio:16/9}
   .cam img{width:100%;height:100%;object-fit:contain;display:block}
   .cam span{position:absolute;left:6px;top:4px;background:#0008;padding:1px 6px;border-radius:3px}
+  #admin{position:fixed;right:8px;bottom:8px;z-index:20;color:#aaa;background:#0008;border-radius:4px;padding:2px 8px;text-decoration:none;font-size:18px}
+  #admin:hover{color:#fff}
   .cam.big{position:fixed;inset:0;z-index:9;aspect-ratio:auto}
 </style>
 </head>
 <body>
 <div id="grid"></div>
+<a id="admin" href="admin" title="Quản lý">⚙</a>
 <script>
 const grid = document.getElementById('grid');
 

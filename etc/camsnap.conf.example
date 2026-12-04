@@ -7,3 +7,6 @@ IDLE=10                    # chi lay anh khi co nguoi xem trong IDLE giay gan da
 LISTEN="127.0.0.1:8081 192.168.2.1:8081 192.168.191.2:8081"   # chi nghe tren cac IP nay
 # WEB_USER="xem"           # bo comment de bat mat khau (Basic auth) cho trang web
 # WEB_PASS="doimatkhau"
+# Trang quan ly /admin (sua cau hinh, backup, restart). Bat buoc dat ca 2 moi dung duoc.
+ADMIN_USER="admin"
+ADMIN_PASS="doimatkhau"
