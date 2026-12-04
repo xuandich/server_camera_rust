@@ -40,3 +40,11 @@ Kiem tra qua SSH: `ssh root@192.168.191.2 'logread -e camsnap | tail; netstat -l
 - `cargo build --release` (cross-compile bang `rust-lld`, cau hinh trong `.cargo/config.toml`).
 - Test tren may: `cargo test --target x86_64-unknown-linux-gnu`.
 - Repo: https://github.com/xuandich/server_camera_rust (chi commit/push khi nguoi dung yeu cau).
+
+## Git
+
+- Commit message chi 1 dong tieu de ngan gon, khong co body, **khong co dong Co-Authored-By**.
+
+## Quy tac khi viet code
+
+- Sau moi lan sua code **luon kiem tra format**: `cargo fmt` roi `cargo fmt -- --check` (phai dat), va `cargo clippy --release` (khong con warning) truoc khi commit/deploy.
