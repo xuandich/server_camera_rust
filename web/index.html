@@ -6,13 +6,13 @@
 <title>Camera</title>
 <style>
   body{margin:0;background:#111;color:#ddd;font:14px sans-serif}
-  #grid{display:grid;gap:4px;padding:4px}
-  .cam{position:relative;background:#000;aspect-ratio:16/9}
-  .cam img{width:100%;height:100%;object-fit:contain;display:block}
+  #grid{display:grid;gap:4px;padding:4px;box-sizing:border-box;height:100vh;height:100dvh}
+  .cam{position:relative;background:#000;min-width:0;min-height:0;overflow:hidden}
+  .cam img{position:absolute;inset:0;width:100%;height:100%;object-fit:fill;display:block}
   .cam span{position:absolute;left:6px;top:4px;background:#0008;padding:1px 6px;border-radius:3px}
   #admin{position:fixed;right:8px;bottom:8px;z-index:20;color:#aaa;background:#0008;border-radius:4px;padding:2px 8px;text-decoration:none;font-size:18px}
   #admin:hover{color:#fff}
-  .cam.big{position:fixed;inset:0;z-index:9;aspect-ratio:auto}
+  .cam.big{position:fixed;inset:0;z-index:9}
 </style>
 </head>
 <body>
@@ -47,7 +47,10 @@ fetch('api/channels')
   .then(t => {
     const chs = t.split('\n').map(s => s.trim()).filter(Boolean);
     // Chia thanh 2 hang: so cot = ceil(n/2)
-    grid.style.gridTemplateColumns = 'repeat(' + Math.max(1, Math.ceil(chs.length / 2)) + ', 1fr)';
+    const cols = Math.max(1, Math.ceil(chs.length / 2));
+    const rows = Math.max(1, Math.ceil(chs.length / cols));
+    grid.style.gridTemplateColumns = 'repeat(' + cols + ', minmax(0, 1fr))';
+    grid.style.gridTemplateRows = 'repeat(' + rows + ', minmax(0, 1fr))';
     chs.forEach(startCam);
   });
 </script>
