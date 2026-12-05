@@ -7,7 +7,12 @@ SDK="${ANDROID_HOME:-$HOME/android-sdk}"
 BT=$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)
 JAR=$(ls -d "$SDK"/platforms/android-* | sort -V | tail -1)/android.jar
 OUT=build
-KS="${KEYSTORE:-$HOME/.android/debug.keystore}"
+# Mac dinh dung khoa rieng ~/.android/camsnap.jks (mat khau trong ~/.android/camsnap.pass); neu chua co thi dung debug key.
+if [ -z "$KEYSTORE" ] && [ -f "$HOME/.android/camsnap.jks" ]; then
+  KS="$HOME/.android/camsnap.jks"; ALIAS=camsnap; PASSARG="file:$HOME/.android/camsnap.pass"
+else
+  KS="${KEYSTORE:-$HOME/.android/debug.keystore}"; ALIAS=androiddebugkey; PASSARG="pass:android"
+fi
 
 rm -rf $OUT && mkdir -p $OUT/classes $OUT/dex
 [ -f "$KS" ] || { mkdir -p "$(dirname "$KS")"; keytool -genkeypair -keystore "$KS" -storepass android -keypass android \
@@ -21,6 +26,6 @@ javac -source 8 -target 8 -Xlint:-options -cp "$JAR" -d $OUT/classes $(find src 
 cp $OUT/base.apk $OUT/unsigned.apk
 (cd $OUT/dex && zip -q ../unsigned.apk classes.dex)
 "$BT/zipalign" -f 4 $OUT/unsigned.apk $OUT/aligned.apk
-"$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android \
+"$BT/apksigner" sign --ks "$KS" --ks-key-alias "$ALIAS" --ks-pass "$PASSARG" \
   --out $OUT/camsnap.apk $OUT/aligned.apk
 ls -l $OUT/camsnap.apk
