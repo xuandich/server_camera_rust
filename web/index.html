@@ -46,11 +46,16 @@ fetch('api/channels')
   .then(r => r.text())
   .then(t => {
     const chs = t.split('\n').map(s => s.trim()).filter(Boolean);
-    // Chia thanh 2 hang: so cot = ceil(n/2)
-    const cols = Math.max(1, Math.ceil(chs.length / 2));
-    const rows = Math.max(1, Math.ceil(chs.length / cols));
-    grid.style.gridTemplateColumns = 'repeat(' + cols + ', minmax(0, 1fr))';
-    grid.style.gridTemplateRows = 'repeat(' + rows + ', minmax(0, 1fr))';
+    // Dien thoai (doc, hep): 1 cot nhieu hang. Con lai: 2 hang, so cot = ceil(n/2)
+    const phone = matchMedia('(max-width: 600px) and (orientation: portrait)');
+    function layout() {
+      const cols = phone.matches ? 1 : Math.max(1, Math.ceil(chs.length / 2));
+      const rows = Math.max(1, Math.ceil(chs.length / cols));
+      grid.style.gridTemplateColumns = 'repeat(' + cols + ', minmax(0, 1fr))';
+      grid.style.gridTemplateRows = 'repeat(' + rows + ', minmax(0, 1fr))';
+    }
+    layout();
+    phone.addEventListener('change', layout);
     chs.forEach(startCam);
   });
 </script>
