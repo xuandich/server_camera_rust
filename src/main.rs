@@ -11,7 +11,7 @@ use std::fs;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::{Arc, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub struct Frame {
     pub jpeg: Vec<u8>,
@@ -133,11 +133,14 @@ fn main() {
         conns: AtomicUsize::new(0),
     });
 
-    for &ch in &state.cfg.channels {
+    let n = state.cfg.channels.len() as u64;
+    for (i, &ch) in state.cfg.channels.iter().enumerate() {
         let st = state.clone();
+        // So le thoi diem lay anh giua cac kenh de DVR khong nhan nhieu ket noi moi cung luc
+        let offset = Duration::from_millis(1000 * i as u64 / n);
         std::thread::Builder::new()
             .stack_size(128 * 1024)
-            .spawn(move || dvr::worker(st, ch))
+            .spawn(move || dvr::worker(st, ch, offset))
             .unwrap();
     }
     web::serve(state);

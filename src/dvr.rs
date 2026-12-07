@@ -116,13 +116,23 @@ fn get(host: &str, uri: &str, auth: Option<&str>) -> std::io::Result<Resp> {
 fn snapshot(st: &State, ch: u32) -> Result<Vec<u8>, String> {
     let uri = format!("/cgi-bin/snapshot.cgi?channel={ch}");
     let c = &st.cfg;
-    for _ in 0..3 {
+    let mut retried = false;
+    for _ in 0..4 {
         let auth = CHAL
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_mut()
             .map(|x| x.authorize(&c.dvr_user, &c.dvr_pass, &uri));
-        let r = get(&c.dvr_host, &uri, auth.as_deref()).map_err(|e| e.to_string())?;
+        let r = match get(&c.dvr_host, &uri, auth.as_deref()) {
+            Ok(r) => r,
+            // DVR hay dong ket noi ngay (0 bytes): thu lai 1 lan sau 400ms thay vi nghi lau
+            Err(_) if !retried => {
+                retried = true;
+                std::thread::sleep(Duration::from_millis(400));
+                continue;
+            }
+            Err(e) => return Err(e.to_string()),
+        };
         match r.status {
             200 if r.body.starts_with(&[0xFF, 0xD8]) => return Ok(r.body),
             200 => return Err("phan hoi khong phai JPEG".into()),
@@ -145,7 +155,8 @@ fn snapshot(st: &State, ch: u32) -> Result<Vec<u8>, String> {
     Err("xac thuc that bai".into())
 }
 
-pub fn worker(st: Arc<State>, ch: u32) {
+pub fn worker(st: Arc<State>, ch: u32, offset: Duration) {
+    std::thread::sleep(offset);
     let mut last_err = String::new();
     let mut errs = false;
     loop {
@@ -162,7 +173,6 @@ pub fn worker(st: Arc<State>, ch: u32) {
                         .insert(ch, Arc::new(Frame { jpeg, at: now_ms() }));
                 }
                 Err(e) => {
-                    *CHAL.lock().unwrap_or_else(|x| x.into_inner()) = None; // lan sau xin nonce moi
                     errs = true;
                     if e != last_err {
                         eprintln!("kenh {ch}: {e}");
@@ -174,7 +184,7 @@ pub fn worker(st: Arc<State>, ch: u32) {
         if errs {
             // DVR dang qua tai/tu choi: nghi lau hon de khong don dap them
             errs = false;
-            std::thread::sleep(Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(1500));
         }
         let spent = now_ms() - t0;
         std::thread::sleep(Duration::from_millis(1000u64.saturating_sub(spent).max(50)));
