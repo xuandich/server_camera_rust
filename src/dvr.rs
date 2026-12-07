@@ -339,3 +339,21 @@ pub fn stream_worker(st: Arc<State>, ch: u32, offset: Duration) {
         }
     }
 }
+
+/// Snapshot do phan giai cao, lay theo yeu cau khi nguoi xem phong to 1 kenh (khong nam trong stream MJPEG).
+/// Giu khoa trong luc lay de chi co 1 request snapshot toi DVR tai 1 thoi diem, va dung lai anh <400ms.
+static HD: std::sync::Mutex<Vec<(u32, Arc<Frame>)>> = std::sync::Mutex::new(Vec::new());
+
+pub fn hd_snapshot(st: &State, ch: u32) -> Result<Arc<Frame>, String> {
+    let mut g = HD.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, f)) = g.iter().find(|(c, _)| *c == ch)
+        && now_ms().saturating_sub(f.at) < 400
+    {
+        return Ok(f.clone());
+    }
+    let jpeg = snapshot(st, ch)?;
+    let f = Arc::new(Frame { jpeg, at: now_ms() });
+    g.retain(|(c, _)| *c != ch);
+    g.push((ch, f.clone()));
+    Ok(f)
+}

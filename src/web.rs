@@ -168,6 +168,24 @@ fn handle(mut s: TcpStream, st: Arc<State>, expect_auth: Option<String>) {
                 ),
             }
         }
+        p if p.starts_with("/hd/ch") && p.ends_with(".jpg") => {
+            st.last_watch.store(now_ms(), Ordering::Relaxed);
+            let ch: Option<u32> = p["/hd/ch".len()..p.len() - 4]
+                .parse()
+                .ok()
+                .filter(|c| st.cfg.channels.contains(c));
+            match ch.map(|c| crate::dvr::hd_snapshot(&st, c)) {
+                Some(Ok(f)) => respond(&mut s, "200 OK", "image/jpeg", "", &f.jpeg),
+                Some(Err(_)) => respond(
+                    &mut s,
+                    "503 Service Unavailable",
+                    "text/plain",
+                    "Retry-After: 1\r\n",
+                    b"busy",
+                ),
+                None => respond(&mut s, "404 Not Found", "text/plain", "", b"404"),
+            }
+        }
         _ => respond(&mut s, "404 Not Found", "text/plain", "", b"404"),
     }
 }

@@ -29,15 +29,18 @@ function startCam(ch) {
   grid.appendChild(box);
   const img = box.querySelector('img');
 
-  // Anh sau tai xong moi tai anh ke tiep (>=1s/lan). Moi request cung la tin hieu "dang xem".
+  // Anh sau tai xong moi tai anh ke tiep. Luoi: anh stream (nhe, >=1s/lan).
+  // Khi phong to 1 kenh: snapshot do phan giai cao (hd/, >=700ms/lan). Moi request cung la tin hieu "dang xem".
   function next() {
     if (document.hidden) return setTimeout(next, 1000);
     const t0 = Date.now();
-    const done = () => setTimeout(next, Math.max(300, 1000 - (Date.now() - t0)));
+    const big = box.classList.contains('big');
+    const every = big ? 700 : 1000;
+    const done = () => setTimeout(next, Math.max(300, every - (Date.now() - t0)));
     const tmp = new Image();
     tmp.onload = () => { img.src = tmp.src; done(); };
     tmp.onerror = done;
-    tmp.src = 'snap/ch' + ch + '.jpg?t=' + t0;
+    tmp.src = (big ? 'hd/ch' : 'snap/ch') + ch + '.jpg?t=' + t0;
   }
   next();
 }
