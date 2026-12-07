@@ -2,6 +2,7 @@
 
 use crate::digest::{self, Challenge};
 use crate::{Frame, State, now_ms};
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
@@ -42,7 +43,7 @@ fn dechunk(mut b: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-fn get(host: &str, uri: &str, auth: Option<&str>) -> std::io::Result<Resp> {
+fn open(host: &str) -> std::io::Result<TcpStream> {
     let addr_str = if host.contains(':') {
         host.to_string()
     } else {
@@ -52,9 +53,14 @@ fn get(host: &str, uri: &str, auth: Option<&str>) -> std::io::Result<Resp> {
         .to_socket_addrs()?
         .next()
         .ok_or_else(|| std::io::Error::other("khong phan giai duoc DVR_HOST"))?;
-    let mut s = TcpStream::connect_timeout(&addr, TIMEOUT)?;
+    let s = TcpStream::connect_timeout(&addr, TIMEOUT)?;
     s.set_read_timeout(Some(TIMEOUT))?;
     s.set_write_timeout(Some(TIMEOUT))?;
+    Ok(s)
+}
+
+fn get(host: &str, uri: &str, auth: Option<&str>) -> std::io::Result<Resp> {
+    let mut s = open(host)?;
     let mut req = format!(
         "GET {uri} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nAccept: image/jpeg\r\n"
     );
@@ -155,38 +161,181 @@ fn snapshot(st: &State, ch: u32) -> Result<Vec<u8>, String> {
     Err("xac thuc that bai".into())
 }
 
-pub fn worker(st: Arc<State>, ch: u32, offset: Duration) {
-    std::thread::sleep(offset);
-    let mut last_err = String::new();
-    let mut errs = false;
+/// Quay vong tung kenh: moi `interval_ms` chi lay 1 anh (1 request toi DVR) de DVR khong bi don dap.
+pub fn poller(st: Arc<State>) {
+    let interval = st.cfg.interval_ms;
+    let mut last_err: HashMap<u32, String> = HashMap::new();
     loop {
-        let t0 = now_ms();
-        let watched = t0.saturating_sub(st.last_watch.load(std::sync::atomic::Ordering::Relaxed))
-            <= st.cfg.idle_secs * 1000;
-        if watched {
-            match snapshot(&st, ch) {
-                Ok(jpeg) => {
+        for &ch in &st.cfg.channels {
+            let t0 = now_ms();
+            let watched = t0
+                .saturating_sub(st.last_watch.load(std::sync::atomic::Ordering::Relaxed))
+                <= st.cfg.idle_secs * 1000;
+            let mut failed = false;
+            if watched {
+                match snapshot(&st, ch) {
+                    Ok(jpeg) => {
+                        last_err.remove(&ch);
+                        st.frames
+                            .write()
+                            .unwrap()
+                            .insert(ch, Arc::new(Frame { jpeg, at: now_ms() }));
+                    }
+                    Err(e) => {
+                        failed = true;
+                        if last_err.get(&ch) != Some(&e) {
+                            eprintln!("kenh {ch}: {e}");
+                            last_err.insert(ch, e);
+                        }
+                    }
+                }
+            }
+            if failed {
+                // DVR dang qua tai/tu choi: nghi them de khong don dap
+                std::thread::sleep(Duration::from_millis(1500));
+            }
+            let spent = now_ms() - t0;
+            std::thread::sleep(Duration::from_millis(
+                interval.saturating_sub(spent).max(50),
+            ));
+        }
+    }
+}
+
+/// Doc 1 stream MJPEG (multipart/x-mixed-replace) cho den khi het nguoi xem hoac loi.
+/// Chi giu anh moi nhat trong RAM. Tra Ok khi dong vi het nguoi xem.
+fn stream(st: &State, ch: u32, last_err: &mut String) -> Result<(), String> {
+    let uri = format!("/cgi-bin/mjpg/video.cgi?channel={ch}&subtype=1");
+    let c = &st.cfg;
+    let io = |e: std::io::Error| e.to_string();
+    for _ in 0..3 {
+        let auth = CHAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+            .map(|x| x.authorize(&c.dvr_user, &c.dvr_pass, &uri));
+        let mut s = open(&c.dvr_host).map_err(io)?;
+        s.set_read_timeout(Some(Duration::from_secs(5)))
+            .map_err(io)?;
+        let mut req = format!(
+            "GET {uri} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
+            c.dvr_host
+        );
+        if let Some(a) = &auth {
+            req += &format!("Authorization: {a}\r\n");
+        }
+        req += "\r\n";
+        s.write_all(req.as_bytes()).map_err(io)?;
+
+        let mut buf: Vec<u8> = Vec::new();
+        let mut chunk = [0u8; 16 * 1024];
+        let mut status = None; // (code, www-authenticate) sau khi doc xong header
+        loop {
+            let n = match s.read(&mut chunk) {
+                Ok(0) => {
+                    return Err(match status {
+                        Some(_) => "stream bi DVR dong".into(),
+                        None => format!("phan hoi sai ({} bytes)", buf.len()),
+                    });
+                }
+                Ok(n) => n,
+                Err(e) => return Err(e.to_string()),
+            };
+            buf.extend_from_slice(&chunk[..n]);
+            if buf.len() > MAX_BODY {
+                return Err("phan hoi qua lon".into());
+            }
+            if status.is_none() {
+                let Some(he) = find(&buf, b"\r\n\r\n") else {
+                    continue;
+                };
+                let head = String::from_utf8_lossy(&buf[..he]).to_string();
+                let code: u16 = head
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .and_then(|c| c.parse().ok())
+                    .unwrap_or(0);
+                let www = head.lines().find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    (k.trim().eq_ignore_ascii_case("www-authenticate")
+                        && v.trim().to_ascii_lowercase().starts_with("digest"))
+                    .then(|| v.trim().to_string())
+                });
+                buf.drain(..he + 4);
+                status = Some((code, www));
+            }
+            let (code, www) = status.clone().unwrap();
+            match code {
+                200 => {}
+                401 => {
+                    let Some(new) = www.as_deref().and_then(digest::parse_challenge) else {
+                        return Err("401 khong co digest challenge".into());
+                    };
+                    let mut g = CHAL.lock().unwrap_or_else(|e| e.into_inner());
+                    let fresh =
+                        auth.is_some() && g.as_ref().map(|o| o.nonce == new.nonce).unwrap_or(false);
+                    if fresh {
+                        return Err("sai user/mat khau DVR (401)".into());
+                    }
+                    *g = Some(new);
+                    break; // thu lai voi nonce moi
+                }
+                other => return Err(format!("HTTP {other}")),
+            }
+            // Tach tung phan multipart: header (co Content-Length) + noi dung JPEG
+            while let Some(he) = find(&buf, b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&buf[..he]).to_ascii_lowercase();
+                let len: usize = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length:"))
+                    .and_then(|v| v.trim().parse().ok())
+                    .ok_or("stream: thieu Content-Length")?;
+                let total = he + 4 + len;
+                if len > MAX_BODY {
+                    return Err("anh qua lon".into());
+                }
+                if buf.len() < total {
+                    break;
+                }
+                let jpeg = buf[he + 4..total].to_vec();
+                buf.drain(..total);
+                if jpeg.starts_with(&[0xFF, 0xD8]) {
                     last_err.clear();
                     st.frames
                         .write()
                         .unwrap()
                         .insert(ch, Arc::new(Frame { jpeg, at: now_ms() }));
                 }
-                Err(e) => {
-                    errs = true;
-                    if e != last_err {
-                        eprintln!("kenh {ch}: {e}");
-                        last_err = e;
-                    }
-                }
+            }
+            if !watched(st) {
+                return Ok(());
             }
         }
-        if errs {
-            // DVR dang qua tai/tu choi: nghi lau hon de khong don dap them
-            errs = false;
+    }
+    Err("xac thuc that bai".into())
+}
+
+fn watched(st: &State) -> bool {
+    now_ms().saturating_sub(st.last_watch.load(std::sync::atomic::Ordering::Relaxed))
+        <= st.cfg.idle_secs * 1000
+}
+
+/// Moi kenh giu 1 stream MJPEG khi co nguoi xem; mat ket noi thi noi lai sau 1,5s.
+pub fn stream_worker(st: Arc<State>, ch: u32, offset: Duration) {
+    std::thread::sleep(offset);
+    let mut last_err = String::new();
+    loop {
+        if !watched(&st) {
+            std::thread::sleep(Duration::from_millis(300));
+            continue;
+        }
+        if let Err(e) = stream(&st, ch, &mut last_err) {
+            if e != last_err {
+                eprintln!("kenh {ch}: {e}");
+                last_err = e;
+            }
             std::thread::sleep(Duration::from_millis(1500));
         }
-        let spent = now_ms() - t0;
-        std::thread::sleep(Duration::from_millis(1000u64.saturating_sub(spent).max(50)));
     }
 }

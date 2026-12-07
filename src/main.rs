@@ -11,7 +11,7 @@ use std::fs;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub struct Frame {
     pub jpeg: Vec<u8>,
@@ -24,6 +24,8 @@ pub struct Config {
     pub dvr_pass: String,
     pub channels: Vec<u32>,
     pub idle_secs: u64,
+    pub mjpeg: bool, // true: giu 1 stream MJPEG moi kenh; false: lay snapshot quay vong
+    pub interval_ms: u64, // khoang cach giua 2 request toi DVR (quay vong tung kenh)
     pub listen: String,
     pub web_user: Option<String>,
     pub web_pass: Option<String>,
@@ -80,6 +82,19 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
             .map_err(|_| format!("IDLE: '{v}' khong phai so giay"))?,
         None => 10,
     };
+    let interval_ms: u64 = match get("INTERVAL_MS") {
+        Some(v) => v
+            .parse()
+            .ok()
+            .filter(|n| (100..=60_000).contains(n))
+            .ok_or_else(|| format!("INTERVAL_MS: '{v}' phai la so ms tu 100 den 60000"))?,
+        None => 1000,
+    };
+    let mjpeg = match get("MODE").as_deref() {
+        None | Some("snapshot") => false,
+        Some("mjpeg") => true,
+        Some(v) => return Err(format!("MODE: '{v}' phai la snapshot hoac mjpeg")),
+    };
     let listen = get("LISTEN").unwrap_or_else(|| "0.0.0.0:8081".into());
     for a in listen.split([' ', ',']).filter(|a| !a.is_empty()) {
         a.parse::<SocketAddr>()
@@ -101,6 +116,8 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
         dvr_pass: need("DVR_PASS")?,
         channels,
         idle_secs,
+        mjpeg,
+        interval_ms,
         listen,
         web_user,
         web_pass,
@@ -133,14 +150,23 @@ fn main() {
         conns: AtomicUsize::new(0),
     });
 
-    let n = state.cfg.channels.len() as u64;
-    for (i, &ch) in state.cfg.channels.iter().enumerate() {
+    if state.cfg.mjpeg {
+        // Moi kenh 1 stream MJPEG giu mo, so le luc ket noi de DVR khong nhan nhieu ket noi cung luc
+        let n = state.cfg.channels.len() as u64;
+        for (i, &ch) in state.cfg.channels.iter().enumerate() {
+            let st = state.clone();
+            let offset = std::time::Duration::from_millis(400 * i as u64 % (400 * n.max(1)));
+            std::thread::Builder::new()
+                .stack_size(128 * 1024)
+                .spawn(move || dvr::stream_worker(st, ch, offset))
+                .unwrap();
+        }
+    } else {
+        // 1 luong quay vong tung kenh, moi INTERVAL_MS chi 1 request toi DVR
         let st = state.clone();
-        // So le thoi diem lay anh giua cac kenh de DVR khong nhan nhieu ket noi moi cung luc
-        let offset = Duration::from_millis(1000 * i as u64 / n);
         std::thread::Builder::new()
             .stack_size(128 * 1024)
-            .spawn(move || dvr::worker(st, ch, offset))
+            .spawn(move || dvr::poller(st))
             .unwrap();
     }
     web::serve(state);
@@ -157,6 +183,10 @@ mod tests {
         let c = parse_config(OK).unwrap();
         assert_eq!(c.channels, vec![1, 2, 3]);
         assert_eq!(c.idle_secs, 10);
+        assert_eq!(c.interval_ms, 1000);
+        assert!(!c.mjpeg);
+        assert!(parse_config(&format!("{OK}MODE=mjpeg\n")).unwrap().mjpeg);
+        assert!(parse_config(&format!("{OK}MODE=x\n")).is_err());
     }
 
     #[test]
@@ -165,5 +195,12 @@ mod tests {
         assert!(parse_config(&OK.replace("DVR_PASS=b\n", "")).is_err());
         assert!(parse_config(&OK.replace("127.0.0.1:8081", "127.0.0.1")).is_err());
         assert!(parse_config(&format!("{OK}ADMIN_USER=x\n")).is_err());
+        assert!(parse_config(&format!("{OK}INTERVAL_MS=5\n")).is_err());
+        assert_eq!(
+            parse_config(&format!("{OK}INTERVAL_MS=700\n"))
+                .unwrap()
+                .interval_ms,
+            700
+        );
     }
 }
