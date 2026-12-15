@@ -316,7 +316,7 @@ fn stream(st: &State, ch: u32, last_err: &mut String) -> Result<(), String> {
     Err("xac thuc that bai".into())
 }
 
-fn watched(st: &State) -> bool {
+pub fn watched(st: &State) -> bool {
     now_ms().saturating_sub(st.last_watch.load(std::sync::atomic::Ordering::Relaxed))
         <= st.cfg.idle_secs * 1000
 }

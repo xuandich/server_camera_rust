@@ -12,6 +12,11 @@ const MAX_CONNS: usize = 32;
 const MAX_HEAD: usize = 16 * 1024;
 const MAX_BODY: usize = 64 * 1024;
 const MAX_AGE_MS: u64 = 5000; // anh cu hon nay coi nhu chua co
+const RTSP_MAX_AGE_MS: u64 = 15000; // camera RTSP quay vong tuan tu nen anh cham hon
+
+fn is_rtsp(st: &State, ch: u32) -> bool {
+    ch >= crate::RTSP_BASE && ((ch - crate::RTSP_BASE) as usize) < st.cfg.rtsp_cams.len()
+}
 
 pub fn b64(input: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -141,7 +146,14 @@ fn handle(mut s: TcpStream, st: Arc<State>, expect_auth: Option<String>) {
             INDEX.as_bytes(),
         ),
         "/api/channels" => {
-            let list: Vec<String> = st.cfg.channels.iter().map(|c| c.to_string()).collect();
+            let list: Vec<String> = st
+                .cfg
+                .channels
+                .iter()
+                .copied()
+                .chain((0..st.cfg.rtsp_cams.len() as u32).map(|i| crate::RTSP_BASE + i))
+                .map(|c| c.to_string())
+                .collect();
             respond(
                 &mut s,
                 "200 OK",
@@ -155,8 +167,12 @@ fn handle(mut s: TcpStream, st: Arc<State>, expect_auth: Option<String>) {
             st.last_watch.store(now_ms(), Ordering::Relaxed);
             let ch: Option<u32> = p["/snap/ch".len()..p.len() - 4].parse().ok();
             let frame = ch.and_then(|c| st.frames.read().unwrap().get(&c).cloned());
+            let max_age = |st: &State, c: Option<u32>| match c {
+                Some(c) if is_rtsp(st, c) => RTSP_MAX_AGE_MS,
+                _ => MAX_AGE_MS,
+            };
             match frame {
-                Some(f) if now_ms().saturating_sub(f.at) <= MAX_AGE_MS => {
+                Some(f) if now_ms().saturating_sub(f.at) <= max_age(&st, ch) => {
                     respond(&mut s, "200 OK", "image/jpeg", "", &f.jpeg)
                 }
                 _ => respond(
@@ -173,8 +189,21 @@ fn handle(mut s: TcpStream, st: Arc<State>, expect_auth: Option<String>) {
             let ch: Option<u32> = p["/hd/ch".len()..p.len() - 4]
                 .parse()
                 .ok()
-                .filter(|c| st.cfg.channels.contains(c));
-            match ch.map(|c| crate::dvr::hd_snapshot(&st, c)) {
+                .filter(|c| st.cfg.channels.contains(c) || is_rtsp(&st, *c));
+            // Camera RTSP khong co luong HD rieng: dung lai anh moi nhat
+            let hd = |c: u32| {
+                if is_rtsp(&st, c) {
+                    st.frames
+                        .read()
+                        .unwrap()
+                        .get(&c)
+                        .cloned()
+                        .ok_or(String::new())
+                } else {
+                    crate::dvr::hd_snapshot(&st, c)
+                }
+            };
+            match ch.map(hd) {
                 Some(Ok(f)) => respond(&mut s, "200 OK", "image/jpeg", "", &f.jpeg),
                 Some(Err(_)) => respond(
                     &mut s,

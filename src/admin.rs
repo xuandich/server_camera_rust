@@ -16,7 +16,7 @@ const INIT_SCRIPT: &str = "/etc/init.d/camsnap";
 const TEXT: &str = "text/plain; charset=utf-8";
 
 /// Cac khoa chua mat khau: khong bao gio gui gia tri that ra trinh duyet.
-const PASS_KEYS: [&str; 3] = ["DVR_PASS", "WEB_PASS", "ADMIN_PASS"];
+const PASS_KEYS: [&str; 4] = ["DVR_PASS", "RTSP_PASS", "WEB_PASS", "ADMIN_PASS"];
 const MASK: &str = "********";
 
 /// (khoa, gia tri) cua 1 dong `KEY="value"  # ghi chu`, cung quy tac voi `parse_config`.

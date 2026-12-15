@@ -61,11 +61,16 @@ pub fn parse_challenge(h: &str) -> Option<Challenge> {
 impl Challenge {
     /// Gia tri header Authorization cho `GET uri`. Tang nc de dung lai nonce.
     pub fn authorize(&mut self, user: &str, pass: &str, uri: &str) -> String {
+        self.authorize_for("GET", user, pass, uri)
+    }
+
+    /// Nhu `authorize` nhung cho phuong thuc bat ky (RTSP: DESCRIBE, SETUP, PLAY...).
+    pub fn authorize_for(&mut self, method: &str, user: &str, pass: &str, uri: &str) -> String {
         self.nc += 1;
         let nc = format!("{:08x}", self.nc);
         let cnonce = format!("{:016x}", now_ms().wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let ha1 = md5hex(&format!("{user}:{}:{pass}", self.realm));
-        let ha2 = md5hex(&format!("GET:{uri}"));
+        let ha2 = md5hex(&format!("{method}:{uri}"));
         let response = if self.qop {
             md5hex(&format!("{ha1}:{}:{nc}:{cnonce}:auth:{ha2}", self.nonce))
         } else {

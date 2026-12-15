@@ -2,8 +2,14 @@
 //! Chi dung std + md5 de binary nho (router chi con ~9MB flash).
 
 mod admin;
+mod cabac_tables;
+mod cam;
 mod digest;
 mod dvr;
+mod h264;
+mod jpeg;
+mod jpeg_tables;
+mod rtsp;
 mod web;
 
 use std::collections::HashMap;
@@ -12,6 +18,9 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Kenh web cua camera RTSP thu i la RTSP_BASE + i (kenh DVR dung so 1, 2, 3...).
+pub const RTSP_BASE: u32 = 101;
 
 pub struct Frame {
     pub jpeg: Vec<u8>,
@@ -26,6 +35,10 @@ pub struct Config {
     pub idle_secs: u64,
     pub mjpeg: bool, // true: giu 1 stream MJPEG moi kenh; false: lay snapshot quay vong
     pub interval_ms: u64, // khoang cach giua 2 request toi DVR (quay vong tung kenh)
+    pub rtsp_cams: Vec<String>, // URL rtsp://host[:cong]/duong-dan
+    pub rtsp_user: String,
+    pub rtsp_pass: String,
+    pub rtsp_interval_ms: u64, // nghi giua 2 lan lay anh (quay vong tung camera)
     pub listen: String,
     pub web_user: Option<String>,
     pub web_pass: Option<String>,
@@ -107,6 +120,28 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
             _ => Err(format!("{u} va {p} phai di cung nhau")),
         }
     };
+    let rtsp_cams: Vec<String> = get("RTSP_CAMS")
+        .unwrap_or_default()
+        .split([' ', ','])
+        .filter(|s| !s.is_empty())
+        .map(|u| {
+            rtsp::parse_url(u)
+                .map(|_| u.to_string())
+                .ok_or_else(|| format!("RTSP_CAMS: '{u}' khong phai rtsp://host[:cong]/duong-dan"))
+        })
+        .collect::<Result<_, _>>()?;
+    let (rtsp_user, rtsp_pass) = pair("RTSP_USER", "RTSP_PASS")?;
+    if !rtsp_cams.is_empty() && rtsp_user.is_none() {
+        return Err("RTSP_CAMS can RTSP_USER va RTSP_PASS".into());
+    }
+    let rtsp_interval_ms: u64 = match get("RTSP_INTERVAL_MS") {
+        Some(v) => v
+            .parse()
+            .ok()
+            .filter(|n| (200..=60_000).contains(n))
+            .ok_or_else(|| format!("RTSP_INTERVAL_MS: '{v}' phai la so ms tu 200 den 60000"))?,
+        None => 1000,
+    };
     let (web_user, web_pass) = pair("WEB_USER", "WEB_PASS")?;
     let (admin_user, admin_pass) = pair("ADMIN_USER", "ADMIN_PASS")?;
 
@@ -118,6 +153,10 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
         idle_secs,
         mjpeg,
         interval_ms,
+        rtsp_cams,
+        rtsp_user: rtsp_user.unwrap_or_default(),
+        rtsp_pass: rtsp_pass.unwrap_or_default(),
+        rtsp_interval_ms,
         listen,
         web_user,
         web_pass,
@@ -137,7 +176,105 @@ fn load_config(path: &str) -> Config {
     })
 }
 
+/// `camsnap rtsp-grab URL USER PASS OUT.h264`: lay 1 khung I, ghi Annex-B (de thu/go loi).
+fn rtsp_grab(a: &[String]) {
+    let [url, user, pass, out] = a else {
+        eprintln!("dung: camsnap rtsp-grab URL USER PASS OUT.h264");
+        std::process::exit(2);
+    };
+    match rtsp::grab_keyframe(url, user, pass, std::time::Duration::from_secs(12)) {
+        Ok(k) => {
+            let b = k.to_annexb();
+            fs::write(out, &b).expect("ghi file");
+            println!("ok: {} NAL, {} byte", k.slices.len(), b.len());
+        }
+        Err(e) => {
+            eprintln!("loi: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// `camsnap h264-decode IN.h264 OUT.yuv [deblock]`: giai ma khung I Annex-B ra YUV 4:2:0 (go loi).
+fn h264_decode(a: &[String]) {
+    let [inp, out, rest @ ..] = a else {
+        eprintln!("dung: camsnap h264-decode IN.h264 OUT.yuv [deblock]");
+        std::process::exit(2);
+    };
+    let data = fs::read(inp).expect("doc file");
+    let mut k = rtsp::KeyFrame::default();
+    for part in data.split(|_| false).flat_map(|d| split_annexb(d)) {
+        match part[0] & 31 {
+            7 => k.sps = part.to_vec(),
+            8 => k.pps = part.to_vec(),
+            _ => k.slices.push(part.to_vec()),
+        }
+    }
+    let t0 = std::time::Instant::now();
+    match h264::decode(&k, !rest.is_empty()) {
+        Ok(y) if out.ends_with(".jpg") => {
+            let j = jpeg::encode(&y, 80);
+            fs::write(out, &j).expect("ghi file");
+            println!(
+                "ok {}x{} jpeg {} byte, {:?}",
+                y.w,
+                y.h,
+                j.len(),
+                t0.elapsed()
+            );
+        }
+        Ok(y) => {
+            let mut o = Vec::new();
+            for r in 0..y.h {
+                o.extend_from_slice(&y.y[r * y.stride_y..r * y.stride_y + y.w]);
+            }
+            for p in [&y.u, &y.v] {
+                for r in 0..y.h / 2 {
+                    o.extend_from_slice(&p[r * y.stride_c..r * y.stride_c + y.w / 2]);
+                }
+            }
+            fs::write(out, o).expect("ghi file");
+            println!("ok {}x{} {:?}", y.w, y.h, t0.elapsed());
+        }
+        Err(e) => {
+            eprintln!("loi: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn split_annexb(d: &[u8]) -> Vec<&[u8]> {
+    let mut starts = Vec::new();
+    let mut i = 0;
+    while i + 3 <= d.len() {
+        if d[i] == 0 && d[i + 1] == 0 && d[i + 2] == 1 {
+            starts.push(i + 3);
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    starts
+        .iter()
+        .enumerate()
+        .map(|(k, &s)| {
+            let mut e = starts.get(k + 1).map_or(d.len(), |n| n - 3);
+            while e > s && d[e - 1] == 0 {
+                e -= 1;
+            }
+            &d[s..e]
+        })
+        .collect()
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("h264-decode") {
+        return h264_decode(&args[2..]);
+    }
+    if args.get(1).map(String::as_str) == Some("rtsp-grab") {
+        return rtsp_grab(&args[2..]);
+    }
     let path = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "/etc/camsnap.conf".into());
@@ -169,6 +306,18 @@ fn main() {
             .spawn(move || dvr::poller(st))
             .unwrap();
     }
+    if !state.cfg.rtsp_cams.is_empty() {
+        // Giai ma H.264 can nhieu stack hon cac luong con lai
+        for i in 0..state.cfg.rtsp_cams.len() {
+            let st = state.clone();
+            std::thread::Builder::new()
+                .stack_size(512 * 1024)
+                .spawn(move || {
+                    cam::worker(st, i, std::time::Duration::from_millis(1500 * i as u64))
+                })
+                .unwrap();
+        }
+    }
     web::serve(state);
 }
 
@@ -187,6 +336,20 @@ mod tests {
         assert!(!c.mjpeg);
         assert!(parse_config(&format!("{OK}MODE=mjpeg\n")).unwrap().mjpeg);
         assert!(parse_config(&format!("{OK}MODE=x\n")).is_err());
+    }
+
+    #[test]
+    fn config_rtsp() {
+        let ok = format!(
+            "{OK}RTSP_CAMS=\"rtsp://10.0.0.5:554/a rtsp://10.0.0.6/b\"\nRTSP_USER=u\nRTSP_PASS=p\n"
+        );
+        let c = parse_config(&ok).unwrap();
+        assert_eq!(c.rtsp_cams.len(), 2);
+        assert_eq!(c.rtsp_interval_ms, 1000);
+        assert!(parse_config(&format!("{OK}RTSP_CAMS=\"rtsp://x/a\"\n")).is_err());
+        assert!(parse_config(&ok.replace("rtsp://10.0.0.6/b", "http://x")).is_err());
+        assert!(parse_config(&format!("{ok}RTSP_INTERVAL_MS=10\n")).is_err());
+        assert!(parse_config(OK).unwrap().rtsp_cams.is_empty());
     }
 
     #[test]

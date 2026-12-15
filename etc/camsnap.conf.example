@@ -12,3 +12,9 @@ LISTEN="127.0.0.1:8081 192.168.2.1:8081 192.168.191.2:8081"   # chi nghe tren ca
 # Trang quan ly /admin (sua cau hinh, backup, restart). Bat buoc dat ca 2 moi dung duoc.
 ADMIN_USER="admin"
 ADMIN_PASS="doimatkhau"
+# Camera IP qua RTSP (Yoosee...): chi H.264, giai ma khung I ngay tren router. Kenh web = 101, 102, ...
+# Dung luong phu (/onvif2) cho nhe. Camera chi cho vai phien nen cac camera duoc lay tuan tu.
+# RTSP_CAMS="rtsp://192.168.1.196:554/onvif2 rtsp://192.168.1.197:554/onvif2"
+# RTSP_USER="admin"
+# RTSP_PASS="matkhau"
+# RTSP_INTERVAL_MS=1000    # nghi giua 2 lan lay anh (quay vong camera)
