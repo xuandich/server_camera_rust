@@ -12,6 +12,10 @@
   .cam span{position:absolute;left:6px;top:4px;background:#0008;padding:1px 6px;border-radius:3px}
   #admin{position:fixed;right:8px;bottom:8px;z-index:20;color:#aaa;background:#0008;border-radius:4px;padding:2px 8px;text-decoration:none;font-size:18px}
   #admin:hover{color:#fff}
+  #edit{position:fixed;right:48px;bottom:8px;z-index:20;color:#aaa;background:#0008;border-radius:4px;padding:2px 8px;font-size:18px;cursor:pointer;user-select:none}
+  #edit.on{color:#fff;background:#2a6}
+  #grid.edit .cam{outline:2px dashed #888;outline-offset:-2px;cursor:pointer}
+  #grid.edit .cam.sel{outline:3px solid #2a6}
   .cam.big{position:fixed;inset:0;z-index:9}
   /* Dien thoai doc: khung 16:9 khong meo, 2 cot, cuon doc */
   #grid.scroll{height:auto;min-height:100dvh;grid-auto-rows:auto;align-content:start}
@@ -20,15 +24,40 @@
 </head>
 <body>
 <div id="grid"></div>
+<a id="edit" title="Doi vi tri cac khung">✎</a>
 <a id="admin" href="admin" title="Quản lý">⚙</a>
 <script>
 const grid = document.getElementById('grid');
+const boxes = {};
+let cur = [], editing = false, sel = null;
+
+// Che do doi cho: cham khung nay roi khung kia de hoan doi; thu tu luu trong trinh duyet.
+function applyOrder() { cur.forEach(c => grid.appendChild(boxes[c])); }
+function pick(ch) {
+  if (sel === null) { sel = ch; boxes[ch].classList.add('sel'); return; }
+  boxes[sel].classList.remove('sel');
+  if (sel !== ch) {
+    const a = cur.indexOf(sel), b = cur.indexOf(ch);
+    [cur[a], cur[b]] = [cur[b], cur[a]];
+    localStorage.setItem('camorder', JSON.stringify(cur));
+    applyOrder();
+  }
+  sel = null;
+}
+document.getElementById('edit').onclick = e => {
+  editing = !editing;
+  e.currentTarget.classList.toggle('on', editing);
+  grid.classList.toggle('edit', editing);
+  if (sel !== null) boxes[sel].classList.remove('sel');
+  sel = null;
+};
 
 function startCam(ch) {
   const box = document.createElement('div');
   box.className = 'cam';
   box.innerHTML = '<img alt=""><span>CH' + ch + '</span>';
-  box.onclick = () => box.classList.toggle('big');
+  boxes[ch] = box;
+  box.onclick = () => editing ? pick(ch) : box.classList.toggle('big');
   grid.appendChild(box);
   const img = box.querySelector('img');
 
@@ -63,7 +92,10 @@ fetch('api/channels')
     }
     layout();
     phone.addEventListener('change', layout);
-    chs.forEach(startCam);
+    let saved = [];
+    try { saved = JSON.parse(localStorage.getItem('camorder') || '[]'); } catch (e) {}
+    cur = saved.filter(c => chs.includes(c)).concat(chs.filter(c => !saved.includes(c)));
+    cur.forEach(startCam);
   });
 </script>
 </body>
