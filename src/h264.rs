@@ -16,6 +16,23 @@ pub struct Yuv {
     pub v: Vec<u8>,
 }
 
+impl Yuv {
+    /// Cat cac dong luma `y0..y1` (chan, de sac do 4:2:0 khong lech) thanh anh moi.
+    pub fn rows(&self, y0: usize, y1: usize) -> Yuv {
+        let (y1, c0, c1) = (y1.min(self.h), y0 / 2, y1.min(self.h).div_ceil(2));
+        let (y0c, c0c) = (y0 * self.stride_y, c0 * self.stride_c);
+        Yuv {
+            w: self.w,
+            h: y1 - y0,
+            stride_y: self.stride_y,
+            stride_c: self.stride_c,
+            y: self.y[y0c..y1 * self.stride_y].to_vec(),
+            u: self.u[c0c..c1 * self.stride_c].to_vec(),
+            v: self.v[c0c..c1 * self.stride_c].to_vec(),
+        }
+    }
+}
+
 type R<T> = Result<T, String>;
 
 // ---------------------------------------------------------------- bit reader

@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 md5 = "0.8.1"
+rusty_h265 = { path = "vendor/rusty_h265" }
 
 [profile.release]
 opt-level = "z"

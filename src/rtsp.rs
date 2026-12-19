@@ -13,9 +13,18 @@ const KEEPALIVE: Duration = Duration::from_secs(25);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_BUF: usize = 4 * 1024 * 1024;
 
-/// Mot khung I: SPS + PPS + cac NAL cua khung IDR (khong co start code).
+#[derive(Default, Debug, Clone, Copy, PartialEq)]
+pub enum Codec {
+    #[default]
+    H264,
+    H265,
+}
+
+/// Mot khung I: (VPS) + SPS + PPS + cac NAL cua khung IDR (khong co start code).
 #[derive(Default, Debug)]
 pub struct KeyFrame {
+    pub codec: Codec,
+    pub vps: Vec<u8>, // chi H.265
     pub sps: Vec<u8>,
     pub pps: Vec<u8>,
     pub slices: Vec<Vec<u8>>,
@@ -25,7 +34,11 @@ impl KeyFrame {
     /// Chuoi Annex-B (00 00 00 01 + NAL), cho ffmpeg/ffprobe kiem tra.
     pub fn to_annexb(&self) -> Vec<u8> {
         let mut o = Vec::new();
-        for n in [&self.sps, &self.pps].into_iter().chain(self.slices.iter()) {
+        let ps = [&self.vps, &self.sps, &self.pps];
+        for n in ps.into_iter().chain(self.slices.iter()) {
+            if n.is_empty() {
+                continue;
+            }
             o.extend_from_slice(&[0, 0, 0, 1]);
             o.extend_from_slice(n);
         }
@@ -75,6 +88,8 @@ pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
 #[derive(Default, Debug, PartialEq)]
 struct Sdp {
     control: Option<String>,
+    h265: bool,
+    vps: Option<Vec<u8>>,
     sps: Option<Vec<u8>>,
     pps: Option<Vec<u8>>,
 }
@@ -89,9 +104,18 @@ fn parse_sdp(sdp: &str) -> Sdp {
         } else if in_video {
             if let Some(c) = line.strip_prefix("a=control:") {
                 r.control = Some(c.trim().to_string());
+            } else if let Some(m) = line.strip_prefix("a=rtpmap:") {
+                r.h265 |= m.contains("H265/") || m.contains("HEVC/");
             } else if let Some(f) = line.strip_prefix("a=fmtp:") {
                 for kv in f.split([';', ' ']) {
-                    if let Some(v) = kv.trim().strip_prefix("sprop-parameter-sets=") {
+                    let kv = kv.trim();
+                    if let Some(v) = kv.strip_prefix("sprop-vps=") {
+                        r.vps = base64_decode(v);
+                    } else if let Some(v) = kv.strip_prefix("sprop-sps=") {
+                        r.sps = base64_decode(v);
+                    } else if let Some(v) = kv.strip_prefix("sprop-pps=") {
+                        r.pps = base64_decode(v);
+                    } else if let Some(v) = kv.strip_prefix("sprop-parameter-sets=") {
                         let mut it = v.split(',');
                         r.sps = it.next().and_then(base64_decode);
                         r.pps = it.next().and_then(base64_decode);
@@ -269,16 +293,17 @@ impl<'a> Conn<'a> {
     }
 }
 
-/// Gom cac goi RTP H.264 (RFC 6184: NAL don, STAP-A, FU-A) thanh khung truy cap.
+/// Gom cac goi RTP H.264 (RFC 6184: NAL don, STAP-A, FU-A) hoac H.265 (RFC 7798: NAL don, AP, FU)
+/// thanh khung truy cap.
 #[derive(Default)]
 struct Depack {
+    codec: Codec,
+    vps: Option<Vec<u8>>,
     fu: Vec<u8>,
     ts: Option<u32>,
     au: Vec<Vec<u8>>,
     sps: Option<Vec<u8>>,
     pps: Option<Vec<u8>>,
-    /// Dem so goi theo loai NAL, de chan doan khi khong thay IDR.
-    pub seen: [u32; 32],
 }
 
 impl Depack {
@@ -310,6 +335,14 @@ impl Depack {
         }
         self.ts = Some(ts);
 
+        if self.codec == Codec::H265 {
+            self.push_h265(pl);
+            if done.is_some() {
+                return done;
+            }
+            return if marker { self.finish() } else { None };
+        }
+
         match pl[0] & 31 {
             1..=23 => self.nal(pl.to_vec()),
             24 => {
@@ -339,6 +372,46 @@ impl Depack {
             return done;
         }
         if marker { self.finish() } else { None }
+    }
+
+    /// Payload RTP H.265: NAL don (0-47), AP (48), FU (49).
+    fn push_h265(&mut self, pl: &[u8]) {
+        if pl.len() < 3 {
+            return;
+        }
+        match (pl[0] >> 1) & 0x3f {
+            0..=47 => self.nal(pl.to_vec()),
+            48 => {
+                let mut p = &pl[2..];
+                while p.len() > 2 {
+                    let n = u16::from_be_bytes([p[0], p[1]]) as usize;
+                    let Some(nal) = p.get(2..2 + n) else { break };
+                    self.nal(nal.to_vec());
+                    p = &p[2 + n..];
+                }
+            }
+            49 if pl.len() > 3 => {
+                if pl[2] & 0x80 != 0 {
+                    self.fu = vec![(pl[0] & 0x81) | ((pl[2] & 0x3f) << 1), pl[1]];
+                }
+                if !self.fu.is_empty() {
+                    self.fu.extend_from_slice(&pl[3..]);
+                    if pl[2] & 0x40 != 0 {
+                        let n = std::mem::take(&mut self.fu);
+                        self.nal(n);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Loai NAL (H.264: 5 bit, H.265: 6 bit).
+    fn nal_type(&self, n: &[u8]) -> usize {
+        match self.codec {
+            Codec::H264 => (n[0] & 31) as usize,
+            Codec::H265 => ((n[0] >> 1) & 0x3f) as usize,
+        }
     }
 
     /// Them 1 NAL. Firmware Yoosee nhet ca SPS+PPS+IDR vao mot goi FU-A voi cac start code
@@ -372,10 +445,14 @@ impl Depack {
         if n.is_empty() {
             return;
         }
-        self.seen[(n[0] & 31) as usize] += 1;
-        match n[0] & 31 {
-            7 => self.sps = Some(n.to_vec()),
-            8 => self.pps = Some(n.to_vec()),
+        if self.codec == Codec::H265 && n.len() < 2 {
+            return;
+        }
+        let t = self.nal_type(n);
+        match (self.codec, t) {
+            (Codec::H265, 32) => self.vps = Some(n.to_vec()),
+            (Codec::H264, 7) | (Codec::H265, 33) => self.sps = Some(n.to_vec()),
+            (Codec::H264, 8) | (Codec::H265, 34) => self.pps = Some(n.to_vec()),
             _ => self.au.push(n.to_vec()),
         }
     }
@@ -383,10 +460,19 @@ impl Depack {
     fn finish(&mut self) -> Option<KeyFrame> {
         let au = std::mem::take(&mut self.au);
         self.fu.clear();
-        if !au.iter().any(|n| n[0] & 31 == 5) {
+        let idr = match self.codec {
+            Codec::H264 => |t| t == 5,
+            Codec::H265 => |t| (19..=21).contains(&t),
+        };
+        if !au.iter().any(|n| idr(self.nal_type(n))) {
+            return None;
+        }
+        if self.codec == Codec::H265 && self.vps.is_none() {
             return None;
         }
         Some(KeyFrame {
+            codec: self.codec,
+            vps: self.vps.clone().unwrap_or_default(),
             sps: self.sps.clone()?,
             pps: self.pps.clone()?,
             slices: au,
@@ -467,6 +553,8 @@ pub fn stream_keyframes(
     }
 
     let mut dp = Depack {
+        codec: if sdp.h265 { Codec::H265 } else { Codec::H264 },
+        vps: sdp.vps,
         sps: sdp.sps,
         pps: sdp.pps,
         ..Default::default()

@@ -15,7 +15,16 @@ const MAX_AGE_MS: u64 = 5000; // anh cu hon nay coi nhu chua co
 const RTSP_MAX_AGE_MS: u64 = 15000; // camera RTSP quay vong tuan tu nen anh cham hon
 
 fn is_rtsp(st: &State, ch: u32) -> bool {
-    ch >= crate::RTSP_BASE && ((ch - crate::RTSP_BASE) as usize) < st.cfg.rtsp_cams.len()
+    let n = st.cfg.rtsp_cams.len();
+    let top = ch >= crate::RTSP_BASE && ((ch - crate::RTSP_BASE) as usize) < n;
+    let bottom = ch >= crate::RTSP_SPLIT_BASE
+        && st
+            .cfg
+            .rtsp_split
+            .get((ch - crate::RTSP_SPLIT_BASE) as usize)
+            .copied()
+            .unwrap_or(false);
+    top || bottom
 }
 
 pub fn b64(input: &[u8]) -> String {
@@ -152,6 +161,11 @@ fn handle(mut s: TcpStream, st: Arc<State>, expect_auth: Option<String>) {
                 .iter()
                 .copied()
                 .chain((0..st.cfg.rtsp_cams.len() as u32).map(|i| crate::RTSP_BASE + i))
+                .chain(
+                    (0..st.cfg.rtsp_split.len() as u32)
+                        .filter(|&i| st.cfg.rtsp_split[i as usize])
+                        .map(|i| crate::RTSP_SPLIT_BASE + i),
+                )
                 .map(|c| c.to_string())
                 .collect();
             respond(

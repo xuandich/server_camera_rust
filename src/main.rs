@@ -7,6 +7,7 @@ mod cam;
 mod digest;
 mod dvr;
 mod h264;
+mod h265;
 mod jpeg;
 mod jpeg_tables;
 mod rtsp;
@@ -21,6 +22,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Kenh web cua camera RTSP thu i la RTSP_BASE + i (kenh DVR dung so 1, 2, 3...).
 pub const RTSP_BASE: u32 = 101;
+/// Camera RTSP co 2 mat trong 1 khung (URL co duoi `#split`): nua tren = RTSP_BASE + i,
+/// nua duoi = RTSP_SPLIT_BASE + i.
+pub const RTSP_SPLIT_BASE: u32 = 201;
 
 pub struct Frame {
     pub jpeg: Vec<u8>,
@@ -36,6 +40,7 @@ pub struct Config {
     pub mjpeg: bool, // true: giu 1 stream MJPEG moi kenh; false: lay snapshot quay vong
     pub interval_ms: u64, // khoang cach giua 2 request toi DVR (quay vong tung kenh)
     pub rtsp_cams: Vec<String>, // URL rtsp://host[:cong]/duong-dan
+    pub rtsp_split: Vec<bool>, // song song voi rtsp_cams: tach khung thanh 2 anh tren/duoi
     pub rtsp_user: String,
     pub rtsp_pass: String,
     pub rtsp_interval_ms: u64, // nghi giua 2 lan lay anh (quay vong tung camera)
@@ -120,16 +125,25 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
             _ => Err(format!("{u} va {p} phai di cung nhau")),
         }
     };
-    let rtsp_cams: Vec<String> = get("RTSP_CAMS")
+    let mut rtsp_cams: Vec<String> = Vec::new();
+    let mut rtsp_split: Vec<bool> = Vec::new();
+    for u in get("RTSP_CAMS")
         .unwrap_or_default()
         .split([' ', ','])
         .filter(|s| !s.is_empty())
-        .map(|u| {
-            rtsp::parse_url(u)
-                .map(|_| u.to_string())
-                .ok_or_else(|| format!("RTSP_CAMS: '{u}' khong phai rtsp://host[:cong]/duong-dan"))
-        })
-        .collect::<Result<_, _>>()?;
+    {
+        let (url, split) = match u.strip_suffix("#split") {
+            Some(x) => (x, true),
+            None => (u, false),
+        };
+        if rtsp::parse_url(url).is_none() {
+            return Err(format!(
+                "RTSP_CAMS: '{u}' khong phai rtsp://host[:cong]/duong-dan[#split]"
+            ));
+        }
+        rtsp_cams.push(url.to_string());
+        rtsp_split.push(split);
+    }
     let (rtsp_user, rtsp_pass) = pair("RTSP_USER", "RTSP_PASS")?;
     if !rtsp_cams.is_empty() && rtsp_user.is_none() {
         return Err("RTSP_CAMS can RTSP_USER va RTSP_PASS".into());
@@ -154,6 +168,7 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
         mjpeg,
         interval_ms,
         rtsp_cams,
+        rtsp_split,
         rtsp_user: rtsp_user.unwrap_or_default(),
         rtsp_pass: rtsp_pass.unwrap_or_default(),
         rtsp_interval_ms,
@@ -202,16 +217,42 @@ fn h264_decode(a: &[String]) {
         std::process::exit(2);
     };
     let data = fs::read(inp).expect("doc file");
+    let h265 = inp.ends_with(".h265");
     let mut k = rtsp::KeyFrame::default();
+    if h265 {
+        k.codec = rtsp::Codec::H265;
+    }
     for part in data.split(|_| false).flat_map(|d| split_annexb(d)) {
-        match part[0] & 31 {
-            7 => k.sps = part.to_vec(),
-            8 => k.pps = part.to_vec(),
+        match (h265, part[0] & 31, (part[0] >> 1) & 0x3f) {
+            (false, 7, _) | (true, _, 33) => k.sps = part.to_vec(),
+            (false, 8, _) | (true, _, 34) => k.pps = part.to_vec(),
+            (true, _, 32) => k.vps = part.to_vec(),
             _ => k.slices.push(part.to_vec()),
         }
     }
     let t0 = std::time::Instant::now();
-    match h264::decode(&k, !rest.is_empty()) {
+    let res = if h265 {
+        h265::decode(&k)
+    } else {
+        h264::decode(&k, !rest.is_empty())
+    };
+    match res {
+        Ok(y) if h265 && out.ends_with(".jpg") && rest.first().is_some_and(|r| r == "split") => {
+            // Camera 2 mat: ghi OUT_top.jpg + OUT_bottom.jpg
+            let mid = (y.h / 2) & !1;
+            let base = out.trim_end_matches(".jpg");
+            for (name, img) in [("top", y.rows(0, mid)), ("bottom", y.rows(mid, mid * 2))] {
+                fs::write(format!("{base}_{name}.jpg"), jpeg::encode(&img, 80)).expect("ghi file");
+            }
+            println!(
+                "ok {}x{} -> 2 anh {}x{}, {:?}",
+                y.w,
+                y.h,
+                y.w,
+                mid,
+                t0.elapsed()
+            );
+        }
         Ok(y) if out.ends_with(".jpg") => {
             let j = jpeg::encode(&y, 80);
             fs::write(out, &j).expect("ghi file");
@@ -350,6 +391,10 @@ mod tests {
         assert!(parse_config(&ok.replace("rtsp://10.0.0.6/b", "http://x")).is_err());
         assert!(parse_config(&format!("{ok}RTSP_INTERVAL_MS=10\n")).is_err());
         assert!(parse_config(OK).unwrap().rtsp_cams.is_empty());
+        let sp = ok.replace("10.0.0.6/b", "10.0.0.6/b#split");
+        let c = parse_config(&sp).unwrap();
+        assert_eq!(c.rtsp_cams[1], "rtsp://10.0.0.6/b");
+        assert_eq!(c.rtsp_split, vec![false, true]);
     }
 
     #[test]

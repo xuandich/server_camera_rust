@@ -1,0 +1,24 @@
+[package]
+name = "rusty_h265-accel"
+version = "0.6.2"
+edition = "2021"
+rust-version = "1.85"
+license = "Apache-2.0"
+description = "Vendored copy of rusty_h265-accel 0.6.2 (scalar kernels only; the SIMD feature is off)"
+
+[features]
+census = []
+default = ["simd"]
+simd = []
+
+[lib]
+name = "rusty_h265_accel"
+path = "src/lib.rs"
+
+[lints.clippy]
+needless_range_loop = "allow"
+too_many_arguments = "allow"
+
+[lints.rust]
+unused = "allow"
+dead_code = "allow"

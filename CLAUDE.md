@@ -22,6 +22,7 @@ Kiem tra qua SSH: `ssh root@192.168.191.2 'logread -e camsnap | tail; netstat -l
 - Router: OpenWrt 25.12 (dung `apk`, khong phai `opkg`), ARMv7 Cortex-A9, musl hard-float. SSH bang key.
 - Flash `/overlay` chi con ~9MB -> khong them dependency nang, giu binary nho (~430KB).
 - Router: `192.168.191.2` (ZeroTier), `192.168.2.1` (br-lan). DVR: `192.168.1.200` (o phia WAN cua router, qua `192.168.1.4/24`).
+- Camera RTSP: H.264 (`src/h264.rs`) va H.265 (`src/h265.rs`, dung ban sao `vendor/rusty_h265`, Apache-2.0, pure Rust). Camera 2 mat (192.168.1.195, .198: khung 640x720 = 2 anh 640x360 xep tren/duoi) them `#split` sau URL trong `RTSP_CAMS` -> kenh tren = 101+i, kenh duoi = 201+i (i = vi tri trong `RTSP_CAMS`, tu 0).
 - Anh chi nam trong RAM (bo nho tien trinh), khong ghi ra flash.
 
 ## Cau hinh
